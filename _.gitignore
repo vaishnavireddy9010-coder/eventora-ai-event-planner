@@ -1,0 +1,12 @@
+node_modules/
+dist/
+build/
+coverage/
+.vercel/
+*.log
+.DS_Store
+
+# secrets: never commit real keys
+.env
+.env.local
+.env.*.local
