@@ -7,3 +7,5 @@ dist/
 build/
 coverage/
 .DS_Store
+# Local Netlify folder
+.netlify

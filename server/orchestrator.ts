@@ -33,7 +33,23 @@ export async function runPlanningPipeline(
   signal: AbortSignal
 ): Promise<void> {
   const provider = hasLiveProvider();
-  const mode: 'live' | 'studio' = provider ? 'live' : 'studio';
+  let mode: 'live' | 'studio' = provider ? 'live' : 'studio';
+
+  // Run the live agent when a provider is configured. If the live call fails
+  // (bad key, quota, outage, malformed output), switch the rest of the run to
+  // the offline Studio Engine so the user still gets a plan.
+  async function liveOrStudio<T>(live: () => Promise<T>, studio: () => Promise<T>): Promise<T> {
+    if (mode === 'live') {
+      try {
+        return await live();
+      } catch (err) {
+        if (signal.aborted) throw err;
+        console.warn('Live provider failed, falling back to Studio Engine:', err instanceof Error ? err.message : err);
+        mode = 'studio';
+      }
+    }
+    return studio();
+  }
 
   // Step 1: Mastermind
   emit({
@@ -46,10 +62,10 @@ export async function runPlanningPipeline(
 
   const mmStart = Date.now();
   const mmSignal = withTimeout(signal);
-  const mastermind: MastermindOutput =
-    mode === 'live'
-      ? await runLiveMastermind(input, mmSignal)
-      : await runStudioMastermind(input, mmSignal);
+  const mastermind: MastermindOutput = await liveOrStudio(
+    () => runLiveMastermind(input, mmSignal),
+    () => runStudioMastermind(input, signal)
+  );
   const mmDuration = Date.now() - mmStart;
 
   const mmCard: WarRoomCard = {
@@ -91,25 +107,28 @@ export async function runPlanningPipeline(
 
     const whStart = Date.now();
     const whSignal = withTimeout(signal);
-    currentPlan =
-      mode === 'live'
-        ? await runLiveWorkhorse(
+    const previousPlan: WorkhorsePlan | null = currentPlan;
+    currentPlan = await liveOrStudio<WorkhorsePlan>(
+      () =>
+        runLiveWorkhorse(
             input,
             mastermind.phases,
             mastermind.rules,
             round,
             pendingIssues,
-            currentPlan,
+            previousPlan,
             whSignal
+          ),
+      () =>
+        runStudioWorkhorse(
+            input,
+            mastermind.phases,
+            mastermind.rules,
+            round,
+            pendingIssues,
+            signal
           )
-        : await runStudioWorkhorse(
-            input,
-            mastermind.phases,
-            mastermind.rules,
-            round,
-            pendingIssues,
-            whSignal
-          );
+    );
     const whDuration = Date.now() - whStart;
 
     const plannedSum = currentPlan.budget.reduce((s, b) => s + b.amount, 0);
@@ -157,10 +176,11 @@ export async function runPlanningPipeline(
     );
 
     const aiSignal = withTimeout(signal);
-    const aiChecks =
-      mode === 'live'
-        ? await runLiveAiReview(input, mastermind.rules, currentPlan, aiSignal)
-        : await runStudioAiReview(input, mastermind.rules, currentPlan, aiSignal);
+    const planForReview = currentPlan;
+    const aiChecks = await liveOrStudio(
+      () => runLiveAiReview(input, mastermind.rules, planForReview, aiSignal),
+      () => runStudioAiReview(input, mastermind.rules, planForReview, signal)
+    );
 
     const advocate = buildAdvocateVerdict(exactChecks, exactIssues, aiChecks);
     lastAdvocate = advocate;
